@@ -1,0 +1,19 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/build.sh test
+      - run: scripts/build.sh check
+      - run: scripts/build.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dji-mic-wetype-dictation-macos-universal
+          path: dist/*
