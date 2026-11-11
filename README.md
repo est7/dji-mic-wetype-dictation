@@ -7,13 +7,13 @@ Use the button on a DJI Mic receiver as a hands-free dictation key for
 | Press | What happens |
 |---|---|
 | 1st | `Fn`: WeType starts dictating. Speak as long as you like. |
-| 2nd | `Fn`: WeType stops and inserts the text. When WeType closes the session, a ready overlay (in WeType's own panel style) and a chime appear. |
+| 2nd | `Fn`: WeType stops and inserts the text. Once WeType's panel has closed, a ready overlay (in WeType's own panel style) and a chime appear. |
 | 3rd, within 4 s | `Enter`: sends the message. |
 | no press for 4 s | The overlay disappears. Nothing is typed. |
 
 The send window closes early, without typing anything, if you switch apps,
 press `Enter` or `Esc` on the keyboard, start another dictation, or WeType
-quits. It also closes when WeType did not insert anything: when no text field
+quits. It never opens when WeType did not insert anything: when no text field
 was focused (it shows "已复制·粘贴即可使用"), or when it shows an error.
 Pressing `Esc` while dictating cancels the session.
 
@@ -62,10 +62,13 @@ from the start of a dictation until it has delivered the final text. Here is wha
 - **Start or stop (`Fn`).** When no send window is open, the rule sends `Fn` and starts
   `dji-mic-wetype-dictation watch` in the background. The watcher polls the
   assertion every 25 ms. It needs no extra permission for this.
-- **Opening the send window.** When the assertion is released and the same app
-  is still frontmost, the watcher writes an absolute deadline
-  (`wetype_send_until`, epoch ms) into a Karabiner variable. It confirms the
-  write before it shows the overlay.
+- **Opening the send window.** When the assertion is released, the same app
+  is still frontmost, and WeType's voice panel has closed, the watcher writes
+  an absolute deadline (`wetype_send_until`, epoch ms) into a Karabiner
+  variable. It confirms the write before it shows the overlay. If the panel is
+  still up after 500 ms, WeType showed a clipboard toast or an error instead
+  of inserting text, and no send window opens. The panel check reads window
+  metadata only, so it needs no Screen Recording permission.
 - **Sending (`Enter`).** A button press before the deadline sends `Enter`. The
   same Karabiner manipulator zeroes the deadline, so the send works once only.
 - **Ending early.** When the window closes early, the watcher zeroes the
@@ -104,6 +107,8 @@ scripts/build.sh dist      # universal release archive in dist/
   either one.
 - Only a physical `Esc` key cancels. A key that another Karabiner rule turns
   into `Esc` is not seen by this rule.
+- An `Esc` in the first few hundred milliseconds after the start press, before
+  the helper is listening, does not cancel the session.
 
 ## License
 

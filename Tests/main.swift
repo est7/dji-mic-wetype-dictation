@@ -59,12 +59,17 @@ do {
 }
 do {
     var s = recording()
-    expect(s.handle(.dismissRequested), [.finish(.cancelled)], "Esc while recording cancels the session")
+    expect(s.handle(.cancelRequested), [.finish(.cancelled)], "Esc while recording cancels the session")
     expect(s.handle(sample(t0 + 2_000, held: false)), [], "the release WeType makes after Esc never arms")
 }
 do {
     var s = Session(nowMs: t0)
-    expect(s.handle(.dismissRequested), [.finish(.cancelled)], "Esc before recording starts cancels too")
+    expect(s.handle(.cancelRequested), [.finish(.cancelled)], "Esc before recording starts cancels too")
+}
+do {
+    var s = recording()
+    expect(s.handle(.dismissRequested), [], "a late send-window dismiss does not kill the next dictation's watcher")
+    expect(s.phase, .recording, "still recording after a stray dismiss")
 }
 do {
     var s = recording()
@@ -155,22 +160,35 @@ do {
            "query error during ready fails closed")
 }
 
-// MARK: ready -> nothing inserted (clipboard toast / error tip keeps the panel up)
+// MARK: settling: arm only once WeType's panel has closed
 
-let panelCheckFrom = t0 + 1_000 + Timing.panelSettleMs
-func panel(_ now: Int64, _ visible: Bool?) -> Event {
-    .tick(Sample(nowMs: now, assertionHeld: false, weTypeAlive: true, frontmostPid: origin, voicePanelVisible: visible))
+func release(_ now: Int64, panel visible: Bool?, held: Bool = false) -> Event {
+    .tick(Sample(nowMs: now, assertionHeld: held, weTypeAlive: true, frontmostPid: origin, voicePanelVisible: visible))
+}
+let releaseAt = t0 + 1_000
+do {
+    var s = recording()
+    expect(s.handle(release(releaseAt, panel: true)), [], "panel still closing at release: not armed yet")
+    expect(s.handle(release(releaseAt + 150, panel: false)), [.armDeadline(expiryMs: releaseAt + 150 + Timing.sendWindowMs)],
+           "arms as soon as the panel has closed (normal insertion)")
 }
 do {
-    var s = ready()
-    expect(s.handle(panel(panelCheckFrom - 1, true)), [], "panel still fading out right after release is normal")
-    expect(s.handle(panel(panelCheckFrom, true)), [.clearDeadline, .finish(.nothingInserted)],
-           "panel still up after it should have closed means nothing was inserted")
+    var s = recording()
+    expect(s.handle(release(releaseAt, panel: true)), [], "panel up at release")
+    expect(s.handle(release(releaseAt + Timing.panelSettleMs - 1, panel: true)), [], "still within settle time")
+    expect(s.handle(release(releaseAt + Timing.panelSettleMs, panel: true)), [.finish(.nothingInserted)],
+           "clipboard toast or error tip: never armed, no chime, no HUD")
 }
 do {
-    var s = ready()
-    expect(s.handle(panel(panelCheckFrom + 100, false)), [], "panel gone after a normal insertion keeps readiness")
-    expect(s.handle(panel(panelCheckFrom + 200, nil)), [], "unknown panel state does not revoke")
+    var s = recording()
+    _ = s.handle(release(releaseAt, panel: true))
+    expect(s.handle(release(releaseAt + 100, panel: true, held: true)), [], "a new dictation during settling is followed")
+    expect(s.phase, .recording, "back to recording")
+}
+do {
+    var s = recording()
+    _ = s.handle(release(releaseAt, panel: true))
+    expect(s.handle(.cancelRequested), [.finish(.cancelled)], "Esc while the panel closes cancels")
 }
 
 if failures > 0 {

@@ -73,7 +73,7 @@
                     "from": { "key_code": "escape", "modifiers": { "optional": ["any"] } },
                     "to": [
                         { "set_variable": { "name": "wetype_watching", "value": 0 } },
-                        { "shell_command": "\"$HOME/.local/bin/dji-mic-wetype-dictation\" dismiss >/dev/null 2>&1 &" },
+                        { "shell_command": "\"$HOME/.local/bin/dji-mic-wetype-dictation\" cancel >/dev/null 2>&1 &" },
                         { "key_code": "escape" }
                     ]
                 }

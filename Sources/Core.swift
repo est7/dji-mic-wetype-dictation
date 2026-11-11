@@ -1,9 +1,11 @@
 // Pure policy for one DJI-initiated WeType dictation session.
 //
-// Lifecycle: waiting (for WeType's recording assertion) -> recording -> arming
-// (Karabiner deadline IPC in flight) -> ready (one-shot send window) -> done.
+// Lifecycle: waiting (for WeType's recording assertion) -> recording ->
+// settling (WeType's panel closing) -> arming (Karabiner deadline IPC in
+// flight) -> ready (one-shot send window) -> done.
 // WeType holds the recording power assertion until it has delivered the final
-// text, so its release is the "dictation closed" signal.
+// text, so its release is the "dictation closed" signal. The voice panel then
+// tells a real insertion apart from a clipboard toast or an error tip.
 // The shell (main.swift) samples the system, feeds events in, and executes the
 // returned effects in order. Nothing here touches the OS.
 
@@ -13,9 +15,9 @@ enum Timing {
     /// Length of the send window that starts once the deadline is armed.
     static let sendWindowMs: Int64 = 4_000
     /// After a normal insertion WeType's voice panel collapses and orders out
-    /// within ~0.3 s (its 0.3 s hide animation); a clipboard toast or an error
-    /// tip keeps the same panel on screen for seconds. A panel still visible
-    /// this long after the release means nothing was inserted.
+    /// within ~0.3 s (its 0.3 s hide animation; ~150 ms observed); a clipboard
+    /// toast or an error tip keeps the panel on screen for seconds. A panel
+    /// still visible this long after the release means nothing was inserted.
     static let panelSettleMs: Int64 = 500
 }
 
@@ -32,8 +34,10 @@ struct Sample: Equatable {
 enum Event: Equatable {
     case tick(Sample)
     case armResult(ok: Bool)
-    /// The user pressed Esc, Enter or the DJI send: stop this session.
+    /// The send window was used up (DJI send, keyboard Enter or Esc).
     case dismissRequested
+    /// Esc while dictating: WeType discards the capture.
+    case cancelRequested
     case appActivated(pid: Int32, nowMs: Int64)
 }
 
@@ -65,8 +69,9 @@ enum Effect: Equatable {
 enum Phase: Equatable {
     case waiting(untilMs: Int64)
     case recording
-    case arming(expiryMs: Int64, panelCheckFromMs: Int64)
-    case ready(expiryMs: Int64, panelCheckFromMs: Int64)
+    case settling(untilMs: Int64)
+    case arming(expiryMs: Int64)
+    case ready(expiryMs: Int64)
     case done(EndReason)
 }
 
@@ -96,43 +101,61 @@ struct Session {
             guard let held = s.assertionHeld else { return end(.queryFailed) }
             guard s.weTypeAlive else { return end(.weTypeGone) }
             if held { return [] }
-            guard let origin = originPid, s.frontmostPid == origin else { return end(.focusChanged) }
-            let expiry = s.nowMs + Timing.sendWindowMs
-            phase = .arming(expiryMs: expiry, panelCheckFromMs: s.nowMs + Timing.panelSettleMs)
-            return [.armDeadline(expiryMs: expiry)]
+            phase = .settling(untilMs: s.nowMs + Timing.panelSettleMs)
+            return settle(s)
 
-        case let (.arming(expiryMs, checkFrom), .armResult(ok)):
+        case (.settling, .tick(let s)):
+            return settle(s)
+
+        case let (.arming(expiryMs), .armResult(ok)):
             guard ok else { return end(.armFailed) }
-            phase = .ready(expiryMs: expiryMs, panelCheckFromMs: checkFrom)
+            phase = .ready(expiryMs: expiryMs)
             return [.releaseLock, .showReady(expiryMs: expiryMs)]
 
-        case let (.ready(expiryMs, checkFrom), .tick(s)):
+        case let (.ready(expiryMs), .tick(s)):
             if s.nowMs >= expiryMs { return end(.expired) }
             guard let held = s.assertionHeld else { return revoke(.queryFailed, nowMs: s.nowMs, expiryMs: expiryMs) }
             guard s.weTypeAlive else { return revoke(.weTypeGone, nowMs: s.nowMs, expiryMs: expiryMs) }
-            if held { return revoke(.newDictation, nowMs: s.nowMs, expiryMs: expiryMs) }
-            if s.nowMs >= checkFrom, s.voicePanelVisible == true {
-                return revoke(.nothingInserted, nowMs: s.nowMs, expiryMs: expiryMs)
-            }
-            return []
+            return held ? revoke(.newDictation, nowMs: s.nowMs, expiryMs: expiryMs) : []
 
-        case let (.ready(expiryMs, _), .appActivated(pid, nowMs)):
+        case let (.ready(expiryMs), .appActivated(pid, nowMs)):
             return pid == originPid ? [] : revoke(.focusChanged, nowMs: nowMs, expiryMs: expiryMs)
 
         case (.ready, .dismissRequested):
             // Karabiner already zeroed the deadline in the same manipulator.
             return end(.dismissed)
 
-        case (.waiting, .dismissRequested), (.recording, .dismissRequested):
-            // Esc while dictating: WeType discards the capture and releases its
-            // assertion, which must not read as a finished dictation.
+        case (.waiting, .cancelRequested), (.recording, .cancelRequested), (.settling, .cancelRequested):
+            // WeType releases its assertion after an Esc too; that must not read
+            // as a finished dictation.
             return end(.cancelled)
 
         default:
-            // Focus during recording is checked at release; nothing reopens a
-            // finished session.
+            // Focus during recording is checked at release; a dismiss belongs to
+            // a send window and a cancel to a dictation in progress; nothing
+            // reopens a finished session.
             return []
         }
+    }
+
+    /// Arm only once WeType's panel has closed: a panel that stays up is a
+    /// clipboard toast or an error tip, and nothing was inserted.
+    private mutating func settle(_ s: Sample) -> [Effect] {
+        guard case let .settling(untilMs) = phase else { return [] }
+        guard let held = s.assertionHeld else { return end(.queryFailed) }
+        guard s.weTypeAlive else { return end(.weTypeGone) }
+        if held {
+            // A new dictation began before the panel settled; follow it.
+            phase = .recording
+            return []
+        }
+        guard let origin = originPid, s.frontmostPid == origin else { return end(.focusChanged) }
+        if s.voicePanelVisible == true {
+            return s.nowMs >= untilMs ? end(.nothingInserted) : []
+        }
+        let expiry = s.nowMs + Timing.sendWindowMs
+        phase = .arming(expiryMs: expiry)
+        return [.armDeadline(expiryMs: expiry)]
     }
 
     private mutating func end(_ reason: EndReason) -> [Effect] {

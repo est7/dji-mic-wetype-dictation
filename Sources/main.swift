@@ -2,7 +2,8 @@
 // dictation into a short, one-shot Karabiner "send with Enter" window.
 //
 //   dji-mic-wetype-dictation watch    follow one dictation; arm the deadline when it closes
-//   dji-mic-wetype-dictation dismiss  end the current session (Esc / Enter / DJI send pressed)
+//   dji-mic-wetype-dictation dismiss  the send window was used (DJI send / Enter / Esc)
+//   dji-mic-wetype-dictation cancel   Esc while dictating: drop the session
 //
 // Karabiner owns key injection and deadline consumption; this process only
 // observes WeType's recording power assertion, arms/clears the deadline, and
@@ -24,6 +25,7 @@ enum Config {
     /// 1 from a DJI press until the session arms or the user presses Esc.
     static let watchingVariable = "wetype_watching"
     static let dismissNotification = Notification.Name("dji-mic-wetype-dictation.dismiss")
+    static let cancelNotification = Notification.Name("dji-mic-wetype-dictation.cancel")
     static let pollInterval: TimeInterval = 0.025
     static let karabinerAckTimeout: TimeInterval = 1.0
     static let readySound = URL(fileURLWithPath: "/System/Library/Sounds/Glass.aiff")
@@ -50,11 +52,10 @@ func recordingAssertionHeld(by pid: pid_t) -> Bool? {
     return assertions.contains { ($0["AssertName"] as? String) == Config.recordingAssertionName }
 }
 
-/// Set the session's Karabiner variables (deadline + watching flag) and wait for
-/// karabiner_cli to echo them back as set. karabiner_cli exits 0 even on
-/// failure, so the --verbose echo is the only acknowledgement.
-func setSessionVariables(deadlineMs: Int64) -> Bool {
-    let values: [String: Int64] = [Config.deadlineVariable: deadlineMs, Config.watchingVariable: 0]
+/// Set Karabiner variables and wait for karabiner_cli to echo them back as set.
+/// karabiner_cli exits 0 even on failure, so the --verbose echo is the only
+/// acknowledgement.
+func setKarabinerVariables(_ values: [String: Int64]) -> Bool {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: Config.karabinerCLI)
     process.arguments = ["--set-variables-from-stdin", "--verbose"]
@@ -87,14 +88,17 @@ func setSessionVariables(deadlineMs: Int64) -> Bool {
     return acked
 }
 
-/// On-screen windows owned by `pid`, from window metadata only (no Screen
-/// Recording permission involved); nil when the window server query fails.
-func onScreenWindows(of pid: pid_t) -> Set<CGWindowID>? {
+/// Whether WeType's voice panel is on screen: a WeType window floating above
+/// pop-up menus (its settings, clipboard and recorder windows sit far lower).
+/// Window metadata only, so no Screen Recording permission is involved; nil
+/// when the window server query fails.
+func voicePanelOnScreen(pid: pid_t) -> Bool? {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] else { return nil }
-    return Set(list.compactMap { window in
-        (window[kCGWindowOwnerPID as String] as? pid_t) == pid ? window[kCGWindowNumber as String] as? CGWindowID : nil
-    })
+    let floor = Int(CGWindowLevelForKey(.popUpMenuWindow))
+    return list.contains { window in
+        (window[kCGWindowOwnerPID as String] as? pid_t) == pid && (window[kCGWindowLayer as String] as? Int ?? 0) > floor
+    }
 }
 
 // MARK: - Ready HUD
@@ -173,7 +177,7 @@ final class ReadyHud {
 
     func show() {
         refresh()
-        guard let screen = NSScreen.main else { return }
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         panel.setFrameOrigin(NSPoint(x: screen.frame.midX - Style.panelSize.width / 2, y: screen.visibleFrame.minY))
         apply(width: Style.capsuleCollapsedWidth, alpha: 0)
         panel.orderFrontRegardless()
@@ -353,8 +357,6 @@ final class Watcher {
     private var session: Session
     private var hud: ReadyHud?
     private var timer: Timer?
-    /// WeType's voice panel, identified as its on-screen windows while recording.
-    private var voicePanelWindows: Set<CGWindowID> = []
 
     init(weType: NSRunningApplication, lockFd: Int32) {
         self.weType = weType
@@ -376,6 +378,9 @@ final class Watcher {
         DistributedNotificationCenter.default().addObserver(
             forName: Config.dismissNotification, object: nil, queue: .main
         ) { [unowned self] _ in dispatch(.dismissRequested) }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Config.cancelNotification, object: nil, queue: .main
+        ) { [unowned self] _ in dispatch(.cancelRequested) }
 
         let timer = Timer(timeInterval: Config.pollInterval, repeats: true) { [unowned self] _ in tick() }
         RunLoop.main.add(timer, forMode: .common)
@@ -385,27 +390,23 @@ final class Watcher {
 
     private func tick() {
         let pid = weType.processIdentifier
-        let now = nowMs()
         let alive = !weType.isTerminated && kill(pid, 0) == 0
-        dispatch(.tick(Sample(nowMs: now,
-                              assertionHeld: recordingAssertionHeld(by: pid),
+        let held = recordingAssertionHeld(by: pid)
+        dispatch(.tick(Sample(nowMs: nowMs(),
+                              assertionHeld: held,
                               weTypeAlive: alive,
                               frontmostPid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
-                              voicePanelVisible: sampleVoicePanel(pid: pid, nowMs: now))))
+                              voicePanelVisible: needsPanelSample(assertionHeld: held) ? voicePanelOnScreen(pid: pid) : nil)))
         hud?.refresh()
     }
 
-    /// Learns the panel's window while recording; reports its visibility only
-    /// once the session needs it, so the window list is not queried otherwise.
-    private func sampleVoicePanel(pid: pid_t, nowMs: Int64) -> Bool? {
+    /// The window list is only queried once the assertion is gone and the
+    /// session is waiting for WeType's panel to close.
+    private func needsPanelSample(assertionHeld: Bool?) -> Bool {
         switch session.phase {
-        case .recording where voicePanelWindows.isEmpty:
-            voicePanelWindows = onScreenWindows(of: pid) ?? []
-            return nil
-        case let .ready(_, checkFrom) where nowMs >= checkFrom && !voicePanelWindows.isEmpty:
-            return onScreenWindows(of: pid).map { !$0.isDisjoint(with: voicePanelWindows) }
-        default:
-            return nil
+        case .recording: return assertionHeld == false
+        case .settling: return true
+        default: return false
         }
     }
 
@@ -415,24 +416,31 @@ final class Watcher {
             let effect = pending.removeFirst()
             switch effect {
             case let .armDeadline(expiryMs):
-                pending += session.handle(.armResult(ok: setSessionVariables(deadlineMs: expiryMs)))
+                let armed = setKarabinerVariables([Config.deadlineVariable: expiryMs, Config.watchingVariable: 0])
+                pending += session.handle(.armResult(ok: armed))
             case .releaseLock:
                 flock(lockFd, LOCK_UN)
                 close(lockFd)
                 lockFd = -1
             case let .showReady(expiryMs):
-                log.notice("ready: send window until \(expiryMs); voice panel windows \(self.voicePanelWindows.count)")
+                log.notice("ready: send window until \(expiryMs)")
                 hud = ReadyHud(expiryMs: expiryMs)
                 hud?.show()
             case .clearDeadline:
                 // A failed clear leaves Enter armed in whatever app is now focused; retry once.
-                if !setSessionVariables(deadlineMs: 0) && !setSessionVariables(deadlineMs: 0) {
+                let cleared: [String: Int64] = [Config.deadlineVariable: 0, Config.watchingVariable: 0]
+                if !setKarabinerVariables(cleared) && !setKarabinerVariables(cleared) {
                     log.error("could not clear \(Config.deadlineVariable, privacy: .public); it lapses at expiry")
                 }
             case let .finish(reason):
                 log.notice("watch finished: \(reason.rawValue, privacy: .public)")
                 // The session is done; let a visible HUD play WeType's hide motion before exiting.
-                guard let hud else { exit(0) }
+                guard let hud else {
+                    // Never armed: drop the "watching" flag the DJI press set, so a
+                    // later Esc elsewhere does not reach for a session. Best effort.
+                    _ = setKarabinerVariables([Config.watchingVariable: 0])
+                    exit(0)
+                }
                 hud.hide { exit(0) }
             }
         }
@@ -479,16 +487,16 @@ func watch() -> Int32 {
     return 0
 }
 
-func dismiss() -> Int32 {
-    DistributedNotificationCenter.default().postNotificationName(
-        Config.dismissNotification, object: nil, userInfo: nil, deliverImmediately: true)
+func post(_ name: Notification.Name) -> Int32 {
+    DistributedNotificationCenter.default().postNotificationName(name, object: nil, userInfo: nil, deliverImmediately: true)
     return 0
 }
 
 switch CommandLine.arguments.dropFirst().first {
 case "watch": exit(watch())
-case "dismiss": exit(dismiss())
+case "dismiss": exit(post(Config.dismissNotification))
+case "cancel": exit(post(Config.cancelNotification))
 default:
-    FileHandle.standardError.write(Data("usage: \(Config.toolName) watch|dismiss\n".utf8))
+    FileHandle.standardError.write(Data("usage: \(Config.toolName) watch|dismiss|cancel\n".utf8))
     exit(64)
 }
