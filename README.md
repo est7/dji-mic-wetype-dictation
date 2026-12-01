@@ -25,7 +25,7 @@ no Accessibility, Input Monitoring or Screen Recording permission.
 
 - macOS 13 or later
 - [WeType](https://z.weixin.qq.com/) with voice input bound to `Fn`
-- [Karabiner-Elements](https://karabiner-elements.pqrs.org/) (tested with 16.3.0)
+- [Karabiner-Elements](https://karabiner-elements.pqrs.org/) (tested with 16.3.0 and 17.0.0)
 - A DJI Mic receiver whose button sends Volume Up. The rule targets the DJI Mic
   Mini receiver ("Wireless Mic Rx", vendor id `11427`, product id `16401`).
   For another receiver, change the `device_if` identifiers in the rule. Karabiner-EventViewer → Devices lists them.
@@ -94,7 +94,7 @@ Each session logs `watch started`, `ready: send window until <ms>` and
 ## Build from source
 
 ```sh
-scripts/build.sh test      # session policy tests
+scripts/build.sh test      # session policy and CLI path tests
 scripts/build.sh check     # Karabiner rule structure (+ Karabiner lint when installed)
 scripts/build.sh install   # build and copy to ~/.local/bin
 scripts/build.sh dist      # universal release archive in dist/
@@ -103,7 +103,7 @@ scripts/build.sh dist      # universal release archive in dist/
 ## Limitations
 
 - The helper relies on WeType's power assertion name and the behaviour of
-  WeType's voice panel (tested with WeType 3.0.1). A WeType update could change
+  WeType's voice panel (tested with WeType 3.0.1 and 3.0.2). A WeType update could change
   either one.
 - Only a physical `Esc` key cancels. A key that another Karabiner rule turns
   into `Esc` is not seen by this rule.

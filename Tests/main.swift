@@ -1,4 +1,4 @@
-// Policy tests for Session. Build and run with `build.sh test`.
+// Unit tests for Session policy and KarabinerCLI path resolution. Build and run with `build.sh test`.
 
 import Foundation
 
@@ -191,8 +191,61 @@ do {
     expect(s.handle(.cancelRequested), [.finish(.cancelled)], "Esc while the panel closes cancels")
 }
 
+// MARK: karabiner_cli path resolution
+
+let karabiner17Path = "/Applications/Karabiner-Elements.app/Contents/Helpers/karabiner_cli"
+let karabiner16Path = "/Library/Application Support/org.pqrs/Karabiner-Elements/bin/karabiner_cli"
+
+do {
+    expect(KarabinerCLI.candidatePaths, [karabiner17Path, karabiner16Path],
+           "Karabiner-Elements 17.0 helper path is checked before 16.x path")
+}
+do {
+    var probed: [String] = []
+    let resolved = KarabinerCLI.resolve { path in
+        probed.append(path)
+        return path == karabiner17Path || path == karabiner16Path
+    }
+    expect(resolved, karabiner17Path, "prefers Karabiner-Elements 17.0 path when both exist")
+    expect(probed, [karabiner17Path], "stops after finding the 17.0 binary")
+}
+do {
+    var probed: [String] = []
+    let resolved = KarabinerCLI.resolve { path in
+        probed.append(path)
+        return path == karabiner17Path
+    }
+    expect(resolved, karabiner17Path, "resolves Karabiner-Elements 17.0 path when only 17.0 is installed")
+    expect(probed, [karabiner17Path], "only probes 17.0 path when executable")
+}
+do {
+    var probed: [String] = []
+    let resolved = KarabinerCLI.resolve { path in
+        probed.append(path)
+        return path == karabiner16Path
+    }
+    expect(resolved, karabiner16Path, "falls back to Karabiner-Elements 16.x path when 17.0 is missing")
+    expect(probed, [karabiner17Path, karabiner16Path], "checks 17.0 path before falling back to 16.x")
+}
+do {
+    var probed: [String] = []
+    let resolved = KarabinerCLI.resolve { path in
+        probed.append(path)
+        return false
+    }
+    expect(resolved, nil, "returns nil when no karabiner_cli binary is executable")
+    expect(probed, [karabiner17Path, karabiner16Path], "checks every candidate before returning nil")
+}
+do {
+    let custom = ["/tmp/missing-a", "/tmp/exec-b", "/tmp/exec-c"]
+    expect(KarabinerCLI.resolve(candidates: custom) { $0 != "/tmp/missing-a" }, "/tmp/exec-b",
+           "picks the first executable from an arbitrary candidate list")
+    expect(KarabinerCLI.resolve(candidates: []) { _ in true }, nil,
+           "empty candidate list returns nil")
+}
+
 if failures > 0 {
     print("\(failures) failure(s)")
     exit(1)
 }
-print("all session policy tests passed")
+print("all session and CLI tests passed")

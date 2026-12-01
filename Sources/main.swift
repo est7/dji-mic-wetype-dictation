@@ -18,7 +18,6 @@ import os
 enum Config {
     static let weTypeBundleId = "com.tencent.inputmethod.wetype"
     static let recordingAssertionName = "WeType Voice Input Recording"
-    static let karabinerCLI = "/Library/Application Support/org.pqrs/Karabiner-Elements/bin/karabiner_cli"
     static let toolName = "dji-mic-wetype-dictation"
     /// Epoch ms until which a DJI press sends Enter (read by the Karabiner rule).
     static let deadlineVariable = "wetype_send_until"
@@ -52,12 +51,27 @@ func recordingAssertionHeld(by pid: pid_t) -> Bool? {
     return assertions.contains { ($0["AssertName"] as? String) == Config.recordingAssertionName }
 }
 
+/// Non-directory executable path (following symlinks); rejects directories that
+/// merely carry the +x search bit.
+private func isExecutableFile(atPath path: String) -> Bool {
+    var isDirectory: ObjCBool = false
+    let fileManager = FileManager.default
+    return fileManager.fileExists(atPath: path, isDirectory: &isDirectory)
+        && !isDirectory.boolValue
+        && fileManager.isExecutableFile(atPath: path)
+}
+
 /// Set Karabiner variables and wait for karabiner_cli to echo them back as set.
 /// karabiner_cli exits 0 even on failure, so the --verbose echo is the only
 /// acknowledgement.
 func setKarabinerVariables(_ values: [String: Int64]) -> Bool {
+    guard let cliPath = KarabinerCLI.resolve(isExecutable: isExecutableFile(atPath:)) else {
+        let checked = KarabinerCLI.candidatePaths.joined(separator: ", ")
+        log.error("karabiner_cli not found (checked: \(checked, privacy: .public))")
+        return false
+    }
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: Config.karabinerCLI)
+    process.executableURL = URL(fileURLWithPath: cliPath)
     process.arguments = ["--set-variables-from-stdin", "--verbose"]
     let stdin = Pipe(), stdout = Pipe()
     process.standardInput = stdin
@@ -68,7 +82,7 @@ func setKarabinerVariables(_ values: [String: Int64]) -> Bool {
     do {
         try process.run()
     } catch {
-        log.error("karabiner_cli launch failed: \(error.localizedDescription, privacy: .public)")
+        log.error("karabiner_cli launch failed at \(cliPath, privacy: .public): \(error.localizedDescription, privacy: .public)")
         return false
     }
     let line = (try? JSONSerialization.data(withJSONObject: values)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"

@@ -170,3 +170,21 @@ struct Session {
         return [.clearDeadline] + end(reason)
     }
 }
+
+// MARK: - Karabiner CLI
+
+enum KarabinerCLI {
+    /// Karabiner-Elements 17.0+ moved karabiner_cli into the app bundle;
+    /// keep the 16.x location as fallback.
+    static let candidatePaths = [
+        "/Applications/Karabiner-Elements.app/Contents/Helpers/karabiner_cli",
+        "/Library/Application Support/org.pqrs/Karabiner-Elements/bin/karabiner_cli",
+    ]
+
+    static func resolve(
+        candidates: [String] = candidatePaths,
+        isExecutable: (String) -> Bool
+    ) -> String? {
+        candidates.first(where: isExecutable)
+    }
+}
