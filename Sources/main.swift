@@ -51,7 +51,7 @@ func recordingAssertionHeld(by pid: pid_t) -> Bool? {
     return assertions.contains { ($0["AssertName"] as? String) == Config.recordingAssertionName }
 }
 
-/// Regular executable file (following symlinks); rejects directories that
+/// Non-directory executable path (following symlinks); rejects directories that
 /// merely carry the +x search bit.
 private func isExecutableFile(atPath path: String) -> Bool {
     var isDirectory: ObjCBool = false
